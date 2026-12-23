@@ -1,0 +1,55 @@
+name: Capturas de TecraOS
+on:
+  push:
+    paths:
+      - '.github/workflows/tecraos-capturas.yml'
+permissions:
+  contents: read
+jobs:
+  capturas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Preparar emulador aislado
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 python3-pil
+      - name: Descargar y verificar ISO
+        run: |
+          curl --fail --location --retry 3 -o /tmp/TecraOS.iso https://github.com/robegm2006-cell/TecraOS/releases/download/v1.0/TecraOS.iso
+          echo 'e4d0c5b2dd846c464ff7444d97ed4d31297952bdaa99346a74c47804d0ec0dff  /tmp/TecraOS.iso' | sha256sum -c -
+      - name: Capturar arranque y escritorio
+        run: |
+          mkdir -p capturas
+          /usr/bin/python3 - <<'PY'
+          import os, socket, subprocess, time
+          from PIL import Image
+          accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
+          log = open("/tmp/qemu.log", "w")
+          proc = subprocess.Popen(["qemu-system-x86_64", "-machine", "pc", "-accel", accel, "-m", "1536", "-smp", "2", "-vga", "std", "-display", "none", "-monitor", "unix:/tmp/tecra-monitor,server=on,wait=off", "-nic", "none", "-cdrom", "/tmp/TecraOS.iso", "-boot", "d", "-no-reboot"], stdout=log, stderr=log)
+          start = time.monotonic()
+          try:
+              for seconds in (8, 80, 160, 240, 360):
+                  time.sleep(max(0, seconds - (time.monotonic() - start)))
+                  if proc.poll() is not None:
+                      raise RuntimeError("QEMU finalizó antes de la captura")
+                  with socket.socket(socket.AF_UNIX) as s:
+                      s.settimeout(10)
+                      s.connect("/tmp/tecra-monitor")
+                      s.recv(8192)
+                      s.sendall(b"screendump /tmp/pantalla.ppm\n")
+                      data = b""
+                      while b"(qemu)" not in data:
+                          data += s.recv(8192)
+                  with Image.open("/tmp/pantalla.ppm") as im:
+                      im.save(f"capturas/tecra-{seconds}s.png")
+          finally:
+              proc.terminate()
+              proc.wait(timeout=15)
+              log.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capturas-tecraos
+          path: capturas/*.png
+          retention-days: 3
